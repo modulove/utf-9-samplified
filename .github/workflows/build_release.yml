@@ -8,19 +8,20 @@ on:
   # Publishing a release builds the firmware and attaches it to the release.
   release:
     types: [created]
-  # A manual run builds everything and checks the site deploy token, without attaching anything
-  # and without deploying the site.
+  # A manual run builds everything and checks the site deploy token. Run on a tag, it also
+  # attaches the files to that tag's release and deploys the site, like a release; run on a
+  # branch, it attaches nothing and does not deploy.
   workflow_dispatch:
 
 # Read-only by default; only the release job writes (it attaches the files to the release).
 permissions:
   contents: read
 
-# A new push to a branch or pull request cancels its run still in progress. Release runs have a
-# group of their own (the event is part of it), so no other run can cancel them.
+# A new push to a branch or pull request cancels its run still in progress. Release runs and
+# manual runs have a group of their own (the event is part of it) and are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -112,10 +113,11 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-  # Attaches all .hex files to the release, once every build has succeeded.
+  # Attaches all .hex files to the release, once every build has succeeded (also on a manual run
+  # on a tag: the files replace those of that tag's release).
   release:
     needs: [build]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -141,13 +143,13 @@ jobs:
   #   secret DEPLOY_APP_PRIVATE_KEY): a fresh one-hour token for every run, nothing expires;
   # - otherwise the personal access token MODULOVE_DEPLOY_TOKEN, which expires: every run shows
   #   its expiry date and warns 45 days ahead.
-  # A manual run of this workflow checks the credential without deploying.
+  # A manual run of this workflow on a tag deploys too; on a branch it checks the credential only.
   trigger_hugo_deploy:
     needs: [build, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # always(): a manual run has no release job; it checks the credential only.
-    if: always() && needs.build.result == 'success' && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch')
+    # always(): a manual run on a branch has no release job; it checks the credential only.
+    if: always() && needs.build.result == 'success' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')))
     steps:
       - name: Get a token from the deploy GitHub App
         id: app
@@ -193,9 +195,10 @@ jobs:
                 }
               }
             }
-            // Only a release deploys; a manual run checks the credential, also on a tag.
-            if (context.eventName !== 'release') {
-              core.info('Manual run: credential checked, the site is not deployed.');
+            // A release deploys, and so does a manual run on a tag (its release job attached the
+            // files); a manual run on a branch checks the credential only.
+            if (context.eventName !== 'release' && !context.ref.startsWith('refs/tags/')) {
+              core.info('Manual run on a branch: credential checked, the site is not deployed.');
               return;
             }
             await github.rest.actions.createWorkflowDispatch({ ...target, ref: 'main' });
