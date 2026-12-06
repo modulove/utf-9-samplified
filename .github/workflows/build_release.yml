@@ -16,10 +16,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a branch or pull request cancels its run still in progress. Release runs are
-# never cancelled.
+# A new push to a branch or pull request cancels its run still in progress. Release runs have a
+# group of their own (the event is part of it), so no other run can cancel them.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
@@ -193,7 +193,8 @@ jobs:
                 }
               }
             }
-            if (!context.ref.startsWith('refs/tags/')) {
+            // Only a release deploys; a manual run checks the credential, also on a tag.
+            if (context.eventName !== 'release') {
               core.info('Manual run: credential checked, the site is not deployed.');
               return;
             }
